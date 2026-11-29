@@ -1835,9 +1835,7 @@ fn infer_generic_return_type<'db>(
             continue;
         }
 
-        let Some(parameter_function) =
-            resolve_callable_function(db, CallableFunctionInput::new(db, parameter_ty))
-        else {
+        let Some(parameter_function) = resolve_callback_parameter_function(db, parameter_ty) else {
             continue;
         };
         let ReturnType::Type(parameter_return_ty) = parameter_function.return_type(db) else {
@@ -1940,6 +1938,30 @@ fn infer_generic_return_type<'db>(
 /// declare function unwrap<T>(callback: () => T | Promise<T>): T;
 /// const value = unwrap(async () => 1);
 /// ```
+fn resolve_callback_parameter_function<'db>(
+    db: &'db dyn ModuleDb,
+    parameter_ty: InferredTypeData<'db>,
+) -> Option<InferredFunction<'db>> {
+    if let Some(function) =
+        resolve_callable_function(db, CallableFunctionInput::new(db, parameter_ty))
+    {
+        return Some(function);
+    }
+    let InferredTypeData::Union(union) = resolve_local_type_on_demand(db, parameter_ty) else {
+        return None;
+    };
+    let mut non_nullish = union
+        .types(db)
+        .iter()
+        .copied()
+        .filter(|ty| !matches!(ty, InferredTypeData::Null | InferredTypeData::Undefined));
+    let first = non_nullish.next()?;
+    if non_nullish.next().is_some() {
+        return None;
+    }
+    resolve_callable_function(db, CallableFunctionInput::new(db, first))
+}
+
 fn collect_callback_return_replacements<'db>(
     db: &'db dyn ModuleDb,
     parameter_return_ty: InferredTypeData<'db>,
@@ -1972,8 +1994,7 @@ fn collect_callback_return_replacements<'db>(
                 matches!(
                     ty,
                     InferredTypeData::InstanceOf(instance)
-                        if instance.ty(db).is_promise_class(db)
-                            && instance.type_parameters(db).contains(generic)
+                        if instance.type_parameters(db).contains(generic)
                 )
             })
         {
